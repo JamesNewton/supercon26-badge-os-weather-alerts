@@ -23,6 +23,7 @@ typedef struct {
     int gen;                 // fetches that brought data; 0 = none yet
     float temp, wind;
     int code, wdir, hh, mm;  // hh:mm = fetch time, the location's local time
+    int yyyy, mo, dd;        // today's date from daily.time[0]
     int dcode[DAYS], hi[DAYS], lo[DAYS], wday[DAYS];
     char status[64];         // "Updating...", an error, or ""
 } wx_t;
@@ -96,7 +97,14 @@ static bool parse(const char *js, wx_t *w)
         || !arr(day, "\"temperature_2m_min\":[", w->lo) || !(t = after(day, "\"time\":[")))
         return false;
     w->code = code, w->wdir = dir;
-    for (int i = 0; i < DAYS && (t = strchr(t, '"')); i++, t += 12) w->wday[i] = weekday(t + 1);
+    for (int i = 0; i < DAYS && (t = strchr(t, '"')); i++, t += 12) {
+        if (i == 0) {
+            w->yyyy = atoi(t + 1);
+            w->mo   = atoi(t + 6);
+            w->dd   = atoi(t + 9);
+        }
+        w->wday[i] = weekday(t + 1);
+    }
     num(js, "\"utc_offset_seconds\":", &off);
     int m = date_hm < 0 ? 0 : ((date_hm + (int)off / 60) % 1440 + 1440) % 1440;
     w->hh = m / 60, w->mm = m % 60;
@@ -288,6 +296,12 @@ static void draw(const wx_t *w)
     const char *u = fahr ? "F" : "C";
     char s[80];
     memset(fb, 0, sizeof fb);
+
+    // Top bar: "Sun, 2026 / 12 / 06 14:30"
+    snprintf(s, sizeof s, "%s, %04d / %02d / %02d %02d:%02d",
+             dn[w->wday[0]], w->yyyy, w->mo, w->dd, w->hh, w->mm);
+    text(48, TOP + 8, 2, s, true);
+
     if (!w->gen) { // nothing to show yet
         text(48, TOP + 48, 6, "Weather", true);
         const char *m = *w->status ? w->status : "Updating...";
@@ -295,21 +309,33 @@ static void draw(const wx_t *w)
         if (*w->status && strcmp(w->status, "Updating...")) text(48, TOP + 210, 3, "B: try again", true);
         return;
     }
-    symbol(40, TOP + 24, 220, kind(w->code));
-    deg(290, TOP + 30, 12, lroundf(w->temp), u);
+
+    // Main icon (shifted down slightly to clear the date line)
+    symbol(40, TOP + 48, 220, kind(w->code));
+
+    // Headline: "25° / 24°" instead of current temp
+    int x = deg(290, TOP + 64, 6, w->hi[0], NULL);
+    text(x, TOP + 64, 6, " / ", true);
+    x += 3 * 8 * 6;
+    deg(x, TOP + 64, 6, w->lo[0], NULL);
+
+    // Prediction
     text(290, TOP + 146, 4, words(w->code), true);
-    snprintf(s, sizeof s, "Wind %d %s %s", (int)lroundf(w->wind), fahr ? "mph" : "km/h", dir[(w->wdir + 22) / 45 % 8]);
+    // Wind
+    snprintf(s, sizeof s, "Wind %d %s %s", (int)lroundf(w->wind),
+             fahr ? "mph" : "km/h", dir[(w->wdir + 22) / 45 % 8]);
     text(290, TOP + 196, 3, s, true);
-    text(290, TOP + 236, 3, "High", true);
-    int x = deg(290 + 5 * 24, TOP + 236, 3, w->hi[0], NULL);
-    text(x + 24, TOP + 236, 3, "Low", true);
-    deg(x + 24 + 4 * 24, TOP + 236, 3, w->lo[0], NULL);
+
+    // Location
     if (*place) snprintf(s, sizeof s, "%.36s", place);
     else snprintf(s, sizeof s, "%s, %s", lat, lon);
     text(48, TOP + 292, 2, s, true);
+    // Update time
     snprintf(s, sizeof s, "Updated %02d:%02d", w->hh, w->mm);
     text(W - 48 - 16 * strlen(s), TOP + 292, 2, s, true);
     box(32, TOP + 320, W - 64, 3, true);
+
+    // Daily Forecast 
     for (int i = 1; i < DAYS; i++) {
         int cx = (i - 1) * W / (DAYS - 1) + W / (DAYS - 1) / 2;
         text(cx - 36, TOP + 340, 3, dn[w->wday[i]], true);
