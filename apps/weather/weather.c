@@ -354,11 +354,24 @@ static void draw_task(void *arg)
         taskENTER_CRITICAL(&lock);
         w = wx;
         taskEXIT_CRITICAL(&lock);
-        if (w.gen != gen && gen) ui_wipe(); // new numbers: shake the old ones' ghosts off
+        if (w.gen != gen && gen) ui_wipe(); // only full-wipe on a new weather fetch
         gen = w.gen;
         draw(&w);
         ui_frame(1);
-        if (!ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(3000))) ui_close(), ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+
+        // Wait 3s for rapid status updates ("Updating..."), then sleep the panel
+        if (!ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(3000))) {
+            ui_close();
+            if (w.gen) {
+                // Sleep until the next minute boundary without fetching new weather
+                int64_t rem_us = 60000000LL - ((esp_timer_get_time() - w.fetched_us) % 60000000LL);
+                uint32_t wait_ms = (uint32_t)(rem_us / 1000) + 1;
+                ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(wait_ms));
+            } else {
+                // No weather data yet: stay asleep until fetch() notifies us
+                ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+            }
+        }
     }
 }
 
