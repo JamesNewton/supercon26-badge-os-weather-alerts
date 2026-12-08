@@ -8,13 +8,13 @@
 #include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-#include "freertos/semphr.h"
 #include "esp_crt_bundle.h"
 #include "esp_heap_caps.h"
 #include "esp_http_client.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "badge/badge.h"
+//#include "messaging.h"
 
 #define EVERY_US (30 * 60 * 1000000LL)
 #define CAP 8192 // the reply is ~1.5 KB
@@ -23,14 +23,15 @@
 typedef struct {
     int gen;                 // fetches that brought data; 0 = none yet
     float temp, wind;
+    int64_t fetched_us;
     int code, wdir, hh, mm;  // hh:mm = fetch time, the location's local time
+    int yyyy, mo, dd;        // today's date from daily.time[0]
     int dcode[DAYS], hi[DAYS], lo[DAYS], wday[DAYS];
     char status[64];         // "Updating...", an error, or ""
 } wx_t;
 static wx_t wx;              // the main task writes, the draw task copies under lock
 static portMUX_TYPE lock = portMUX_INITIALIZER_UNLOCKED;
 static TaskHandle_t drawer;
-static SemaphoreHandle_t panel; // keep drawer/wipe out of modal Info
 static char lat[16], lon[16], place[64], city[48];
 static bool fahr;
 static int date_hm = -1;     // minutes since UTC midnight, from the reply's Date header
@@ -98,7 +99,14 @@ static bool parse(const char *js, wx_t *w)
         || !arr(day, "\"temperature_2m_min\":[", w->lo) || !(t = after(day, "\"time\":[")))
         return false;
     w->code = code, w->wdir = dir;
-    for (int i = 0; i < DAYS && (t = strchr(t, '"')); i++, t += 12) w->wday[i] = weekday(t + 1);
+    for (int i = 0; i < DAYS && (t = strchr(t, '"')); i++, t += 12) {
+        if (i == 0) {
+            w->yyyy = atoi(t + 1);
+            w->mo   = atoi(t + 6);
+            w->dd   = atoi(t + 9);
+        }
+        w->wday[i] = weekday(t + 1);
+    }
     num(js, "\"utc_offset_seconds\":", &off);
     int m = date_hm < 0 ? 0 : ((date_hm + (int)off / 60) % 1440 + 1440) % 1440;
     w->hh = m / 60, w->mm = m % 60;
@@ -196,7 +204,7 @@ static void fetch(char *buf)
     wifi_off();
     ranging_start();
     taskENTER_CRITICAL(&lock);
-    if (!*err) w.gen = wx.gen + 1, wx = w;
+    if (!*err) w.gen = wx.gen + 1, w.fetched_us = esp_timer_get_time(), wx = w;
     snprintf(wx.status, sizeof wx.status, "%s", err);
     taskEXIT_CRITICAL(&lock);
     xTaskNotifyGive(drawer);
@@ -283,6 +291,37 @@ static void symbol(int x, int y, int s, int k) // in an s x s box
     }
 }
 
+/* 
+static void draw_messages(void)
+{
+    static message_state_t ms;
+    if (!messaging_snapshot(&ms, NULL) || ms.count == 0) {
+        text(48, TOP + 448, 2, "No messages", true);
+        return;
+    }
+
+    int y = TOP + 448;
+    const int line_h = 24;   // 16 px font + 8 px gap
+    const int max_y  = H - 44; // stay clear of the status line at H - 28
+
+    // Walk newest-first (assuming newer messages are appended at the end)
+    for (int i = ms.count - 1; i >= 0 && y <= max_y; i--) {
+        const message_t *m = &ms.messages[i];
+        if (strcmp(m->title, "alert/tts") != 0) continue;
+        char line[64];
+
+        if (*m->title) {
+            snprintf(line, sizeof line, "[%.14s] %.36s", m->title, m->body);
+        } else {
+            snprintf(line, sizeof line, "%.54s", m->body);
+        }
+
+        text(48, y, 2, line, true);
+        y += line_h;
+    }
+}
+*/
+
 static void draw(const wx_t *w)
 {
     static const char *dn[] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
@@ -290,6 +329,17 @@ static void draw(const wx_t *w)
     const char *u = fahr ? "F" : "C";
     char s[80];
     memset(fb, 0, sizeof fb);
+    static uint64_t last_rev = 0;
+
+    // Top bar: "Sun, 2026 / 12 / 06 14:30"
+    snprintf(s, sizeof s, "%s, %04d / %02d / %02d %02d:%02d",
+             dn[w->wday[0]], w->yyyy, w->mo, w->dd, w->hh, w->mm);
+    text(48, TOP + 8, 2, s, true);
+
+    // Divider above messages / alerts
+    box(32, TOP + 436, W - 64, 3, true);
+    //draw_messages();
+
     if (!w->gen) { // nothing to show yet
         text(48, TOP + 48, 6, "Weather", true);
         const char *m = *w->status ? w->status : "Updating...";
@@ -297,28 +347,41 @@ static void draw(const wx_t *w)
         if (*w->status && strcmp(w->status, "Updating...")) text(48, TOP + 210, 3, "B: try again", true);
         return;
     }
-    symbol(40, TOP + 24, 220, kind(w->code));
-    deg(290, TOP + 30, 12, lroundf(w->temp), u);
-    text(290, TOP + 146, 4, words(w->code), true);
-    snprintf(s, sizeof s, "Wind %d %s %s", (int)lroundf(w->wind), fahr ? "mph" : "km/h", dir[(w->wdir + 22) / 45 % 8]);
-    text(290, TOP + 196, 3, s, true);
-    text(290, TOP + 236, 3, "High", true);
-    int x = deg(290 + 5 * 24, TOP + 236, 3, w->hi[0], NULL);
-    text(x + 24, TOP + 236, 3, "Low", true);
-    deg(x + 24 + 4 * 24, TOP + 236, 3, w->lo[0], NULL);
+
+    // Main icon (shifted down slightly to clear the date line)
+    symbol(40, TOP + 36, 150, kind(w->code));
+
+    // Headline: "25° / 24°" instead of current temp
+    int x = deg(290, TOP + 40, 6, w->hi[0], NULL);
+    text(x, TOP + 40, 6, " / ", true);
+    x += 3 * 8 * 6;
+    deg(x, TOP + 40, 6, w->lo[0], NULL);
+
+    // Condition
+    text(290, TOP + 104, 4, words(w->code), true);
+    // Wind
+    snprintf(s, sizeof s, "Wind %d %s %s", (int)lroundf(w->wind),
+             fahr ? "mph" : "km/h", dir[(w->wdir + 22) / 45 % 8]);
+    text(290, TOP + 148, 3, s, true);
+
+    // Location
     if (*place) snprintf(s, sizeof s, "%.36s", place);
     else snprintf(s, sizeof s, "%s, %s", lat, lon);
-    text(48, TOP + 292, 2, s, true);
+    text(48, TOP + 196, 2, s, true);
+    // Update time
     snprintf(s, sizeof s, "Updated %02d:%02d", w->hh, w->mm);
-    text(W - 48 - 16 * strlen(s), TOP + 292, 2, s, true);
-    box(32, TOP + 320, W - 64, 3, true);
+    text(W - 48 - 16 * strlen(s), TOP + 196, 2, s, true);
+    box(32, TOP + 222, W - 64, 3, true);
+
+    // Daily Forecast 
     for (int i = 1; i < DAYS; i++) {
         int cx = (i - 1) * W / (DAYS - 1) + W / (DAYS - 1) / 2;
-        text(cx - 36, TOP + 340, 3, dn[w->wday[i]], true);
-        symbol(cx - 55, TOP + 380, 110, kind(w->dcode[i]));
-        deg(cx - 60, TOP + 512, 3, w->hi[i], NULL);
-        deg(cx - 60, TOP + 552, 3, w->lo[i], NULL);
+        text(cx - 36, TOP + 236, 3, dn[w->wday[i]], true);
+        symbol(cx - 45, TOP + 268, 90, kind(w->dcode[i]));
+        deg(cx - 45, TOP + 368, 3, w->hi[i], NULL);
+        deg(cx - 45, TOP + 400, 3, w->lo[i], NULL);
     }
+
     if (*w->status) text(48, H - 28, 2, w->status, true);
 }
 
@@ -326,17 +389,28 @@ static void draw_task(void *arg)
 {
     int gen = 0;
     for (;;) {
-        xSemaphoreTake(panel, portMAX_DELAY);
         wx_t w;
         taskENTER_CRITICAL(&lock);
         w = wx;
         taskEXIT_CRITICAL(&lock);
-        if (w.gen != gen && gen) ui_wipe(); // new numbers: shake the old ones' ghosts off
+        if (w.gen != gen && gen) ui_wipe(); // only full-wipe on a new weather fetch
         gen = w.gen;
         draw(&w);
         ui_frame(1);
-        xSemaphoreGive(panel);
-        if (!ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(3000))) ui_close(), ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+
+        // Wait 3s for rapid status updates ("Updating..."), then sleep the panel
+        if (!ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(3000))) {
+            ui_close();
+            if (w.gen) {
+                // Sleep until the next minute boundary without fetching new weather
+                int64_t rem_us = 60000000LL - ((esp_timer_get_time() - w.fetched_us) % 60000000LL);
+                uint32_t wait_ms = (uint32_t)(rem_us / 1000) + 1;
+                ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(wait_ms));
+            } else {
+                // No weather data yet: stay asleep until fetch() notifies us
+                ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+            }
+        }
     }
 }
 
@@ -348,22 +422,14 @@ static void run(void) // never returns (home is MENU + and MENU -); the home tas
     else if (!*lat) strcpy(lat, "34.1478"), strcpy(lon, "-118.1445"), strcpy(place, "Pasadena, US"); // Supercon
     cfg_get("wx_unit", u, sizeof u);
     fahr = *u == 'F' || *u == 'f';
-    ui_keys("Info", NULL, NULL, "Refresh");
-    panel = xSemaphoreCreateMutex();
+    ui_keys(NULL, NULL, NULL, "Refresh");
     xTaskCreate(draw_task, "wx draw", 6144, NULL, 4, &drawer);
     for (;;) {
         fetch(buf);
         int64_t due = esp_timer_get_time() + EVERY_US;
         btn_flush();
-        while (esp_timer_get_time() < due) {
-            int b = btn_get((due - esp_timer_get_time()) / 1000 + 1);
-            if (b == BTN_B) break;
-            if (b == BTN_PLUS) {
-                xSemaphoreTake(panel, portMAX_DELAY);
-                ui_info();
-                xSemaphoreGive(panel);
-            }
-        }
+        while (esp_timer_get_time() < due)
+            if (btn_get((due - esp_timer_get_time()) / 1000 + 1) == BTN_B) break;
     }
 }
 
@@ -379,6 +445,3 @@ static void icon(int x, int y) // a sun behind a cloud
 }
 
 const app_t app_weather = {"Weather", icon, run};
-const app_info_t app_weather_info = {
-    "Current weather and a 5-day forecast for the place saved in Settings. Requires Wi-Fi.",
-    "Data: Open-Meteo. Code: apps/weather/weather.c", false};
