@@ -14,7 +14,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "badge/badge.h"
-//#include "messaging.h"
+#include "../../components/os/messages/messaging.h"
 
 #define EVERY_US (30 * 60 * 1000000LL)
 #define CAP 8192 // the reply is ~1.5 KB
@@ -291,7 +291,6 @@ static void symbol(int x, int y, int s, int k) // in an s x s box
     }
 }
 
-/* 
 static void draw_messages(void)
 {
     static message_state_t ms;
@@ -320,7 +319,6 @@ static void draw_messages(void)
         y += line_h;
     }
 }
-*/
 
 static void draw(const wx_t *w)
 {
@@ -329,7 +327,7 @@ static void draw(const wx_t *w)
     const char *u = fahr ? "F" : "C";
     char s[80];
     memset(fb, 0, sizeof fb);
-    static uint64_t last_rev = 0;
+    //static uint64_t last_rev = 0;
 
     // Top bar: "Sun, 2026 / 12 / 06 14:30"
     snprintf(s, sizeof s, "%s, %04d / %02d / %02d %02d:%02d",
@@ -338,7 +336,7 @@ static void draw(const wx_t *w)
 
     // Divider above messages / alerts
     box(32, TOP + 436, W - 64, 3, true);
-    //draw_messages();
+    draw_messages();
 
     if (!w->gen) { // nothing to show yet
         text(48, TOP + 48, 6, "Weather", true);
@@ -356,6 +354,7 @@ static void draw(const wx_t *w)
     text(x, TOP + 40, 6, " / ", true);
     x += 3 * 8 * 6;
     deg(x, TOP + 40, 6, w->lo[0], NULL);
+    text(x, TOP + 40, 6, u, true);
 
     // Condition
     text(290, TOP + 104, 4, words(w->code), true);
