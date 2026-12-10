@@ -23,6 +23,7 @@ const app_t *const apps[] = {
     &app_faq,
     &app_clock_faces,
     &app_app_manager,
+    &app_messaging,
 };
 #else
 const app_t *const apps[] = {
@@ -75,6 +76,7 @@ const app_info_t *const app_infos[] = {
 #else
     NULL,
 #endif
+    &app_messaging_info,
 };
 #else
 const app_info_t *const app_infos[] = {

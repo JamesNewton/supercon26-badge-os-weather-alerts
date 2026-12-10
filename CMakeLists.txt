@@ -10,7 +10,7 @@ if(BADGE_APP_MANAGER)
          "${CMAKE_SOURCE_DIR}/apps/app_manager/sdkconfig.store.defaults"
          "${CMAKE_SOURCE_DIR}/sdkconfig.app-manager.defaults")
     set(COMPONENTS main os badge clock clock_faces update pong snake life blocks radar source
-                   weather settings faq app_manager esp_psram espcoredump)
+                   weather settings faq app_manager messaging esp_psram espcoredump)
 else()
     add_compile_definitions(BADGE_APP_MANAGER=0)
     list(APPEND EXCLUDE_COMPONENTS app_manager clock_faces)

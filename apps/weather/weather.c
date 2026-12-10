@@ -15,6 +15,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "badge/badge.h"
+#include "../../components/os/include/badge/leds.h"
 #include "../../components/os/messages/messaging.h"
 
 #define EVERY_US (30 * 60 * 1000000LL)
@@ -300,9 +301,11 @@ static void draw_messages(void)
     static message_state_t ms;
     if (!messaging_snapshot(&ms, NULL) || ms.count == 0) {
         text(48, TOP + 448, 2, "No messages", true);
+        leds((const uint8_t[LEDS][3]){{0}});
         return;
     }
 
+    leds((const uint8_t[LEDS][3]){{10, 0, 0}});
     int y = TOP + 448;
     const int line_h = 24;   // 16 px font + 8 px gap
     const int max_y  = H - 44; // stay clear of the status line at H - 28
@@ -310,7 +313,7 @@ static void draw_messages(void)
     // Walk newest-first (assuming newer messages are appended at the end)
     for (int i = ms.count - 1; i >= 0 && y <= max_y; i--) {
         const message_t *m = &ms.messages[i];
-        if (strcmp(m->title, "alert/tts") != 0) continue;
+        //if (strcmp(m->title, "alert/tts") != 0) continue;
         char line[64];
 
         if (*m->title) {
@@ -322,6 +325,7 @@ static void draw_messages(void)
         text(48, y, 2, line, true);
         y += line_h;
     }
+    //too soon to turn off LEDs here.
 }
 
 static void draw(const wx_t *w)
@@ -345,11 +349,6 @@ static void draw(const wx_t *w)
              dn[wday], w->yyyy, w->mo, w->dd, hh, mm);
     text(48, TOP + 8, 2, s, true);
 
-    // Top bar: "Sun, 2026 / 12 / 06 14:30"
-    snprintf(s, sizeof s, "%s, %04d / %02d / %02d %02d:%02d",
-             dn[w->wday[0]], w->yyyy, w->mo, w->dd, w->hh, w->mm);
-    text(48, TOP + 8, 2, s, true);
-
     // Divider above messages / alerts
     box(32, TOP + 436, W - 64, 3, true);
     draw_messages();
@@ -359,6 +358,7 @@ static void draw(const wx_t *w)
         const char *m = *w->status ? w->status : "Updating...";
         text(48, TOP + 160, strlen(m) > 36 ? 2 : 3, m, true);
         if (*w->status && strcmp(w->status, "Updating...")) text(48, TOP + 210, 3, "B: try again", true);
+        leds((const uint8_t[LEDS][3]){{0}});
         return;
     }
 
@@ -399,6 +399,7 @@ static void draw(const wx_t *w)
     }
 
     if (*w->status) text(48, H - 28, 2, w->status, true);
+    leds((const uint8_t[LEDS][3]){{0}});
 }
 
 static void draw_task(void *arg)
@@ -414,8 +415,12 @@ static void draw_task(void *arg)
         gen = w.gen;
         draw(&w);
         ui_frame(1);
+        leds((const uint8_t[LEDS][3]){{0}}); // turns LEDs off after e-ink refresh finishes
         xSemaphoreGive(panel);
-        if (!ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(3000))) ui_close(), ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        if (!ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(3000))) {
+            ui_close();
+            ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(57000)); // 3s + 57s = 60s between redraws
+        }
     }
 }
 
@@ -427,7 +432,7 @@ static void run(void) // never returns (home is MENU + and MENU -); the home tas
     else if (!*lat) strcpy(lat, "34.1478"), strcpy(lon, "-118.1445"), strcpy(place, "Pasadena, US"); // Supercon
     cfg_get("wx_unit", u, sizeof u);
     fahr = *u == 'F' || *u == 'f';
-    ui_keys("Info", NULL, NULL, "Refresh");
+    ui_keys("Info", "Clear", NULL, "Refresh");
     panel = xSemaphoreCreateMutex();
     xTaskCreate(draw_task, "wx draw", 6144, NULL, 4, &drawer);
     for (;;) {
