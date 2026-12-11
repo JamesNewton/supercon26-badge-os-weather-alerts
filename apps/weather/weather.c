@@ -15,8 +15,8 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "badge/badge.h"
-#include "../../components/os/include/badge/leds.h"
-#include "../../components/os/messages/messaging.h"
+#include "badge/leds.h"
+#include "messaging.h"
 
 #define EVERY_US (30 * 60 * 1000000LL)
 #define CAP 8192 // the reply is ~1.5 KB
@@ -305,7 +305,7 @@ static void draw_messages(void)
         return;
     }
 
-    leds((const uint8_t[LEDS][3]){{10, 0, 0}});
+    leds((const uint8_t[LEDS][3]){[0 ... LEDS - 1] = {10, 0, 0}});
     int y = TOP + 448;
     const int line_h = 24;   // 16 px font + 8 px gap
     const int max_y  = H - 44; // stay clear of the status line at H - 28
