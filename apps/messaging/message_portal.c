@@ -124,7 +124,13 @@ static esp_err_t action(httpd_req_t *r)
     int got = 0;
     while (got < r->content_len) { int n = httpd_req_recv(r, b + got, r->content_len - got); if (n <= 0) return ESP_FAIL; got += n; }
     char *fields[6]; int count = 0, at = 0;
-    while (at < got && count < 6) { fields[count++] = b + at; char *end = memchr(b + at, 0, got - at); if (!end) break; at = end - b + 1; }
+    while (at < got && count < 6) { 
+        fields[count++] = b + at; 
+        printf("Field %d: %s\n", count - 1, fields[count - 1]);
+        char *end = memchr(b + at, 0, got - at); 
+        if (!end) break; 
+        at = end - b + 1; 
+    }
     uint8_t id[16], thread[16]; int result = MSG_INVALID;
     if (at != got) return httpd_resp_send_err(r, HTTPD_400_BAD_REQUEST, "Incomplete request.");
     if (count == 6 && !strcmp(fields[0], "send") && message_unhex(fields[1], id) && message_unhex(fields[2], thread)) {
